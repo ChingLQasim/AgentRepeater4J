@@ -21,6 +21,8 @@
 
 ## Architecture & Module Layout
 
+For the full architecture invariants, Phase 2 `-javaagent` bytecode instrumentation specification, Phase 3-4 TypeScript tooling specs, and local build handoff playbook, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
+
 ```text
 AgentRepeater4J/
 ├── repeater-bootstrap/        # [Pure Java 21, 0 deps] BootstrapClassLoader bridge, Virtual-Thread causal DAG carrier & JDBC/HTTP Sandbox Fence
