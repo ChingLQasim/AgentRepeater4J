@@ -1,0 +1,10 @@
+{
+  "name": "@agent-repeater/ui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Trajectory DAG divergence comparison viewer & single-file CI static HTML exporter for AgentRepeater4J",
+  "type": "module",
+  "scripts": {
+    "build": "echo 'Phase 3 TypeScript XYFlow DAG UI module'"
+  }
+}

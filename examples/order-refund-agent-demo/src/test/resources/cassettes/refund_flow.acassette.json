@@ -1,0 +1,198 @@
+{
+  "schemaVersion": "1.0",
+  "cassetteId": "cas_20261227_892a",
+  "recordedAt": "2026-12-27T08:30:00Z",
+  "framework": "spring-ai-2.0",
+  "samplingReason": "FORCED",
+  "entryInput": {
+    "userPrompt": "帮我退掉昨天那笔未发货的耳机订单",
+    "sessionId": "u_4821",
+    "attributes": {
+      "channel": "mobile-app"
+    }
+  },
+  "nodes": [
+    {
+      "nodeId": "n1",
+      "parentIds": [],
+      "kind": "RAG_RETRIEVE",
+      "component": "PgVectorStore",
+      "query": "未发货订单退款政策",
+      "topK": 2,
+      "chunks": [
+        {
+          "id": "doc_12",
+          "score": 0.94,
+          "text": "未发货（UNSHIPPED）且仓库未出库可拦截订单支持原路全额秒退。",
+          "metadata": {
+            "source": "refund_policy_v4.md"
+          }
+        }
+      ],
+      "durationMs": 14
+    },
+    {
+      "nodeId": "n2",
+      "parentIds": ["n1"],
+      "kind": "LLM_TURN",
+      "model": "gpt-4o-2026",
+      "systemPromptHash": "sha256:baseline_prompt_v1",
+      "streamed": true,
+      "ttftMs": 280,
+      "chunkIntervalsMs": [18, 22, 15],
+      "assistantText": null,
+      "toolCallsRequested": [
+        {
+          "callId": "tc_1",
+          "toolName": "listRecentOrders",
+          "args": {
+            "userId": "u_4821",
+            "limit": 5
+          }
+        }
+      ],
+      "tokenUsage": {
+        "input": 420,
+        "output": 35
+      },
+      "durationMs": 335
+    },
+    {
+      "nodeId": "n3",
+      "parentIds": ["n2"],
+      "kind": "TOOL_EXEC",
+      "callId": "tc_1",
+      "toolName": "listRecentOrders",
+      "mutating": false,
+      "args": {
+        "userId": "u_4821",
+        "limit": 5
+      },
+      "canonicalArgsHash": "sha256:auto",
+      "result": [
+        {
+          "orderId": "ORD_991",
+          "userId": "u_4821",
+          "item": "降噪耳机 Pro",
+          "status": "UNSHIPPED",
+          "amountCents": 29900
+        }
+      ],
+      "errorType": null,
+      "errorMessage": null,
+      "durationMs": 11
+    },
+    {
+      "nodeId": "n4",
+      "parentIds": ["n2"],
+      "kind": "LLM_TURN",
+      "model": "gpt-4o-2026",
+      "systemPromptHash": "sha256:baseline_prompt_v1",
+      "streamed": true,
+      "ttftMs": 240,
+      "chunkIntervalsMs": [14, 19],
+      "assistantText": null,
+      "toolCallsRequested": [
+        {
+          "callId": "tc_2",
+          "toolName": "checkWarehouseIntercept",
+          "args": {
+            "orderId": "ORD_991"
+          }
+        }
+      ],
+      "tokenUsage": {
+        "input": 490,
+        "output": 30
+      },
+      "durationMs": 273
+    },
+    {
+      "nodeId": "n5",
+      "parentIds": ["n4"],
+      "kind": "TOOL_EXEC",
+      "callId": "tc_2",
+      "toolName": "checkWarehouseIntercept",
+      "mutating": false,
+      "args": {
+        "orderId": "ORD_991"
+      },
+      "canonicalArgsHash": "sha256:auto",
+      "result": {
+        "orderId": "ORD_991",
+        "interceptable": true,
+        "warehouseCode": "WH-SH-02"
+      },
+      "errorType": null,
+      "errorMessage": null,
+      "durationMs": 19
+    },
+    {
+      "nodeId": "n6",
+      "parentIds": ["n4"],
+      "kind": "LLM_TURN",
+      "model": "gpt-4o-2026",
+      "systemPromptHash": "sha256:baseline_prompt_v1",
+      "streamed": true,
+      "ttftMs": 210,
+      "chunkIntervalsMs": [12, 16],
+      "assistantText": null,
+      "toolCallsRequested": [
+        {
+          "callId": "tc_3",
+          "toolName": "refundOrder",
+          "args": {
+            "orderId": "ORD_991",
+            "amountCents": 29900
+          }
+        }
+      ],
+      "tokenUsage": {
+        "input": 530,
+        "output": 35
+      },
+      "durationMs": 238
+    },
+    {
+      "nodeId": "n7",
+      "parentIds": ["n6"],
+      "kind": "TOOL_EXEC",
+      "callId": "tc_3",
+      "toolName": "refundOrder",
+      "mutating": true,
+      "args": {
+        "orderId": "ORD_991",
+        "amountCents": 29900
+      },
+      "canonicalArgsHash": "sha256:auto",
+      "result": {
+        "orderId": "ORD_991",
+        "refundStatus": "SUCCESS",
+        "refundedAmountCents": 29900
+      },
+      "errorType": null,
+      "errorMessage": null,
+      "durationMs": 27
+    },
+    {
+      "nodeId": "n8",
+      "parentIds": ["n6"],
+      "kind": "LLM_TURN",
+      "model": "gpt-4o-2026",
+      "systemPromptHash": "sha256:baseline_prompt_v1",
+      "streamed": true,
+      "ttftMs": 190,
+      "chunkIntervalsMs": [15, 14, 18],
+      "assistantText": "您的未发货订单 ORD_991（降噪耳机 Pro）已完成仓库拦截并全额退款 299.00 元。",
+      "toolCallsRequested": [],
+      "tokenUsage": {
+        "input": 560,
+        "output": 40
+      },
+      "durationMs": 237
+    }
+  ],
+  "metadata": {
+    "env": "prod-cn-shanghai"
+  }
+}

@@ -1,0 +1,3 @@
+packages:
+  - "web-ts/repeater-ui"
+  - "web-ts/repeater-mcp-server"

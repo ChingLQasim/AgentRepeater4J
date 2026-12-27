@@ -1,0 +1,9 @@
+{
+  "name": "@agent-repeater/mcp-server",
+  "version": "0.1.0",
+  "description": "MCP Server bridging failed .acassette.json trajectories and divergence reports to AI coding assistants",
+  "type": "module",
+  "scripts": {
+    "build": "echo 'Phase 4 TypeScript MCP Server module'"
+  }
+}
