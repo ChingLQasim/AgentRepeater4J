@@ -7,6 +7,7 @@ import io.agentrepeater.protocol.model.LlmTurnNode;
 import io.agentrepeater.protocol.model.RagRetrieveNode;
 import io.agentrepeater.protocol.model.SamplingReason;
 import io.agentrepeater.protocol.model.ToolExecNode;
+import io.agentrepeater.protocol.redaction.PiiRedactor;
 import io.agentrepeater.protocol.sampling.TailSamplingSessionBuffer;
 import org.junit.jupiter.api.Test;
 
@@ -121,5 +122,63 @@ class ProtocolAndSamplingTest {
         assertEquals(SamplingReason.LOOP_THRESHOLD_EXCEEDED, sealed.samplingReason());
         assertEquals(4, sealed.nodes().size());
         assertEquals("1", sealed.metadata().get("ringBufferEvictedNodes"));
+    }
+
+    @Test
+    void piiRedactorNormalizesUnderscoreAndHyphenSensitiveKeysWithoutCorruptingWaybillsOrMetrics() {
+        PiiRedactor redactor = new PiiRedactor();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("phone_number", "13800138000");
+        payload.put("id_card", "11010519491231002X");
+        payload.put("credit_card", "4111-1111-1111-1111");
+        payload.put("cardNumber", "6200000000000005");
+        payload.put("client_secret", "super-secret");
+        payload.put("secretKey", "ak-secret");
+        payload.put("accessKey", "ak-access");
+        payload.put("token", "tok-xyz");
+        payload.put("x-api-key", "key-123");
+        payload.put("tokenUsage", 420);
+        payload.put("promptTokens", 120);
+        payload.put("orderId", "ORD13812345678");
+        payload.put("userId", "u_4821");
+
+        String json = redactor.redactTree(CassetteCodec.mapper().valueToTree(payload)).toString();
+        for (String leaked : List.of("13800138000", "11010519491231002X", "4111-1111-1111-1111", "6200000000000005", "super-secret", "ak-secret", "ak-access", "tok-xyz", "key-123")) {
+            assertFalse(json.contains(leaked), "Expected sensitive value redacted: " + leaked);
+        }
+        assertTrue(json.contains("\"tokenUsage\":420"));
+        assertTrue(json.contains("\"promptTokens\":120"));
+        assertTrue(json.contains("\"orderId\":\"ORD13812345678\""));
+        assertTrue(json.contains("\"userId\":\"u_4821\""));
+
+        // Alphanumeric IDs must not trigger CN mobile false positives, while bare/CJK-adjacent mobiles must be redacted
+        String waybills = "SF13812345678 YT15900001111 ORD13812345678 a13812345678f 手机13912345678。";
+        String scrubbedWaybills = redactor.redactText(waybills);
+        assertTrue(scrubbedWaybills.contains("SF13812345678"));
+        assertTrue(scrubbedWaybills.contains("YT15900001111"));
+        assertTrue(scrubbedWaybills.contains("ORD13812345678"));
+        assertTrue(scrubbedWaybills.contains("a13812345678f"));
+        assertFalse(scrubbedWaybills.contains("13912345678"));
+        assertTrue(scrubbedWaybills.contains("手机[REDACTED_PHONE]。"));
+
+        // GB 11643-1999 CN ID check-digit validation
+        assertEquals("ID [REDACTED_ID_CARD]", redactor.redactText("ID 11010519491231002X"));
+        assertEquals("ID 110105194912310020", redactor.redactText("ID 110105194912310020"));
+
+        // Luhn bank card validation while leaving invalid Luhn and Snowflake IDs untouched
+        assertEquals("card [REDACTED_CARD] and [REDACTED_CARD]", redactor.redactText("card 4111-1111-1111-1111 and 6200000000000005"));
+        assertEquals("bad 4111-1111-1111-1112 sf 1872345678901234567", redactor.redactText("bad 4111-1111-1111-1112 sf 1872345678901234567"));
+    }
+
+    @Test
+    void tailSamplingRetainsTimeoutSessionsAtZeroBaselineRate() {
+        EntryInput entry = new EntryInput("查单超时", "sess_timeout");
+        TailSamplingSessionBuffer buf = new TailSamplingSessionBuffer(
+                "cas_timeout", "spring-ai-2.0", entry, 32, 3, 0.0
+        );
+        buf.markTimeout();
+        AgentCassette sealed = buf.decideAndSeal(Map.of()).orElseThrow();
+        assertEquals(SamplingReason.TIMEOUT, sealed.samplingReason());
     }
 }

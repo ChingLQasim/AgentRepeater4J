@@ -101,6 +101,7 @@ class TrajectoryAssertionScope(
 
 @AgentChaosDsl
 class ChaosReplayScope<T>(private val session: ReplaySession) {
+    private val scopedRules = mutableListOf<ChaosFaultRule>()
     private var agentAction: ((AgentExecutionGateway) -> T)? = null
     private val trajectoryAssertions = mutableListOf<TrajectoryAssertionScope.() -> Unit>()
 
@@ -108,7 +109,7 @@ class ChaosReplayScope<T>(private val session: ReplaySession) {
         val builder = FaultActionBuilder(tool, onCall).apply(configure)
         val action = builder.configuredAction
             ?: error("FaultActionBuilder for tool '$tool' must specify throwTimeoutAfter, throwException, or returnCorruptedPayload")
-        session.addChaosRule(ChaosFaultRule(toolName = tool, onCall = onCall, action = action))
+        scopedRules.add(ChaosFaultRule(toolName = tool, onCall = onCall, action = action))
     }
 
     fun executeAgent(runner: (AgentExecutionGateway) -> T) {
@@ -128,7 +129,7 @@ class ChaosReplayScope<T>(private val session: ReplaySession) {
             )
         }
 
-        val execution = session.execute(runner)
+        val execution = session.execute(scopedRules.toList(), runner)
         val scope = TrajectoryAssertionScope(
             session = session,
             report = execution.report,

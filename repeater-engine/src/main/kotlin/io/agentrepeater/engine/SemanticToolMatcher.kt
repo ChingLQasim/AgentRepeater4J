@@ -13,8 +13,10 @@ import io.agentrepeater.protocol.model.ToolExecNode
 class SemanticToolMatcher(
     private val cassette: AgentCassette,
     private val config: ReplayConfig,
-    private val toolMutatingOverrides: Map<String, Boolean> = emptyMap()
+    toolMutatingOverrides: Map<String, Boolean> = emptyMap()
 ) {
+    private val toolMutatingOverrides: Map<String, Boolean> = toolMutatingOverrides.toMap()
+
     private data class IndexedToolNode(
         val originalReadOrder: Int,
         val node: ToolExecNode,
@@ -25,6 +27,8 @@ class SemanticToolMatcher(
 
     private val readNodes: List<IndexedToolNode>
     private val writeQueue: ArrayDeque<IndexedToolNode>
+    private val recordedReadToolNames: Set<String>
+    private val recordedWriteToolNames: Set<String>
     private var readInvocationCounter: Int = 0
     private var stepCounter: Int = 0
     private val alignmentLog = mutableListOf<AlignmentEntry>()
@@ -33,20 +37,41 @@ class SemanticToolMatcher(
         val toolNodes = cassette.nodes.filterIsInstance<ToolExecNode>()
         val reads = mutableListOf<IndexedToolNode>()
         val writes = ArrayDeque<IndexedToolNode>()
+        val readNames = mutableSetOf<String>()
+        val writeNames = mutableSetOf<String>()
         var readIdx = 0
 
         for (node in toolNodes) {
             val canonicalJson = CanonicalJsonHasher.canonicalize(node.args, config.volatileArgKeys)
             val canonicalHash = CanonicalJsonHasher.sha256Prefixed(canonicalJson)
-            val isMutating = toolMutatingOverrides[node.toolName] ?: node.mutating
+            val isMutating = this.toolMutatingOverrides[node.toolName] ?: node.mutating
             if (isMutating) {
+                writeNames.add(node.toolName)
                 writes.addLast(IndexedToolNode(-1, node, canonicalJson, canonicalHash))
             } else {
+                readNames.add(node.toolName)
                 reads.add(IndexedToolNode(readIdx++, node, canonicalJson, canonicalHash))
             }
         }
         this.readNodes = reads
         this.writeQueue = writes
+        this.recordedReadToolNames = readNames.toSet()
+        this.recordedWriteToolNames = writeNames.toSet()
+    }
+
+    fun isMutating(toolName: String): Boolean {
+        toolMutatingOverrides[toolName]?.let { return it }
+        if (toolName in recordedWriteToolNames) return true
+        if (toolName in recordedReadToolNames) return false
+        // Unknown unrecorded tool: treat non-read-prefixed hallucinations conservatively as mutating traps!
+        val lower = toolName.lowercase()
+        val looksReadOnly = lower.startsWith("get") ||
+            lower.startsWith("list") ||
+            lower.startsWith("find") ||
+            lower.startsWith("query") ||
+            lower.startsWith("check") ||
+            lower.startsWith("search")
+        return !looksReadOnly
     }
 
     @Synchronized
@@ -69,9 +94,9 @@ class SemanticToolMatcher(
     fun matchAndVirtualize(toolName: String, args: Map<String, Any?>): ToolExecNode {
         val actualJson = CanonicalJsonHasher.canonicalize(args, config.volatileArgKeys)
         val actualHash = CanonicalJsonHasher.sha256Prefixed(actualJson)
-        val isMutating = inferMutating(toolName)
+        val mutating = isMutating(toolName)
 
-        return if (isMutating) {
+        return if (mutating) {
             matchMutatingWrite(toolName, actualJson, actualHash)
         } else {
             matchReadBag(toolName, actualJson, actualHash)
@@ -102,21 +127,6 @@ class SemanticToolMatcher(
 
     @Synchronized
     fun alignments(): List<AlignmentEntry> = alignmentLog.toList()
-
-    private fun inferMutating(toolName: String): Boolean {
-        toolMutatingOverrides[toolName]?.let { return it }
-        if (writeQueue.any { it.node.toolName == toolName }) return true
-        if (readNodes.any { it.node.toolName == toolName }) return false
-        // Unknown unrecorded tool: treat non-read-prefixed hallucinations conservatively as mutating traps!
-        val lower = toolName.lowercase()
-        val looksReadOnly = lower.startsWith("get") ||
-            lower.startsWith("list") ||
-            lower.startsWith("find") ||
-            lower.startsWith("query") ||
-            lower.startsWith("check") ||
-            lower.startsWith("search")
-        return !looksReadOnly
-    }
 
     private fun matchReadBag(toolName: String, actualJson: String, actualHash: String): ToolExecNode {
         val currentReadSeq = readInvocationCounter++

@@ -5,13 +5,15 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Zero-dependency BootstrapClassLoader sandbox fence preventing unmocked side effects
  * (JDBC writes/queries, non-whitelisted outbound HTTP, raw sockets) from escaping during CI replay.
  *
- * <p>Uses {@link InheritableThreadLocal} so child platform threads and JDK 21 virtual threads
- * spawned inside a replay test automatically inherit the active sandbox boundary.
+ * <p>Uses {@link InheritableThreadLocal} with an explicit scope lifecycle flag so child platform threads
+ * and JDK 21 virtual threads inherit the active sandbox boundary without leaking stale fences onto
+ * reused thread-pool workers after the arming scope closes.
  */
 public final class SandboxFenceBridge {
 
@@ -35,27 +37,30 @@ public final class SandboxFenceBridge {
             normalizedHosts = Collections.unmodifiableSet(copy);
         }
 
-        FenceState previous = ACTIVE_FENCE.get();
-        FenceState next = new FenceState(cassetteId, normalizedHosts);
+        FenceState previous = resolveActiveFence();
+        FenceState next = new FenceState(cassetteId, normalizedHosts, previous);
         ACTIVE_FENCE.set(next);
+        AtomicBoolean closed = new AtomicBoolean(false);
         return () -> {
-            if (previous == null) {
-                ACTIVE_FENCE.remove();
-            } else {
-                ACTIVE_FENCE.set(previous);
+            if (!closed.compareAndSet(false, true)) {
+                return;
+            }
+            next.deactivate();
+            if (ACTIVE_FENCE.get() == next) {
+                restoreActive(previous);
             }
         };
     }
 
     public static boolean isArmed() {
-        return ACTIVE_FENCE.get() != null;
+        return resolveActiveFence() != null;
     }
 
     /**
      * Invoked by JDBC Connection/Statement bytecode hooks or explicit repository guards.
      */
     public static void checkJdbc(String sqlOrUrl) {
-        FenceState state = ACTIVE_FENCE.get();
+        FenceState state = resolveActiveFence();
         if (state != null) {
             throw new SandboxEscapeException("JDBC", sqlOrUrl != null ? sqlOrUrl : "<sql>", state.cassetteId);
         }
@@ -66,7 +71,7 @@ public final class SandboxFenceBridge {
      * Allows whitelisted live LLM endpoints during HYBRID_SHADOW replay while blocking business RPCs.
      */
     public static void checkHttp(String host, String uri) {
-        FenceState state = ACTIVE_FENCE.get();
+        FenceState state = resolveActiveFence();
         if (state == null) {
             return;
         }
@@ -79,9 +84,33 @@ public final class SandboxFenceBridge {
     }
 
     public static void checkCustomSideEffect(String channel, String target) {
-        FenceState state = ACTIVE_FENCE.get();
+        FenceState state = resolveActiveFence();
         if (state != null) {
             throw new SandboxEscapeException(channel, target, state.cassetteId);
+        }
+    }
+
+    private static FenceState resolveActiveFence() {
+        FenceState original = ACTIVE_FENCE.get();
+        FenceState current = original;
+        while (current != null && !current.active) {
+            current = current.parent;
+        }
+        if (current != original) {
+            restoreActive(current);
+        }
+        return current;
+    }
+
+    private static void restoreActive(FenceState candidate) {
+        FenceState current = candidate;
+        while (current != null && !current.active) {
+            current = current.parent;
+        }
+        if (current == null) {
+            ACTIVE_FENCE.remove();
+        } else {
+            ACTIVE_FENCE.set(current);
         }
     }
 
@@ -91,6 +120,20 @@ public final class SandboxFenceBridge {
         void close();
     }
 
-    private record FenceState(String cassetteId, Set<String> allowedHttpHosts) {
+    private static final class FenceState {
+        private final String cassetteId;
+        private final Set<String> allowedHttpHosts;
+        private final FenceState parent;
+        private volatile boolean active = true;
+
+        private FenceState(String cassetteId, Set<String> allowedHttpHosts, FenceState parent) {
+            this.cassetteId = cassetteId;
+            this.allowedHttpHosts = allowedHttpHosts;
+            this.parent = parent;
+        }
+
+        private void deactivate() {
+            this.active = false;
+        }
     }
 }

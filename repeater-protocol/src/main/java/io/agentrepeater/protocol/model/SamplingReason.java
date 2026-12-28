@@ -6,5 +6,6 @@ public enum SamplingReason {
     TOOL_ERROR,
     LOOP_THRESHOLD_EXCEEDED,
     TIMEOUT,
+    SESSION_ERROR,
     USER_FEEDBACK_NEGATIVE
 }

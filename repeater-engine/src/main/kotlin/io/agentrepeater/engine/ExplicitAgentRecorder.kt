@@ -8,6 +8,12 @@ import io.agentrepeater.protocol.model.LlmTurnNode
 import io.agentrepeater.protocol.model.RagRetrieveNode
 import io.agentrepeater.protocol.model.ToolExecNode
 import io.agentrepeater.protocol.sampling.TailSamplingSessionBuffer
+import java.net.SocketTimeoutException
+import java.net.http.HttpTimeoutException
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 data class RecorderSamplingPolicy(
@@ -55,26 +61,43 @@ class ExplicitAgentRecorder(
             buffer.markForceFlush()
         }
 
+        val failureMeta = ConcurrentHashMap<String, String>()
+        fun recordFailureSignal(stage: String, ex: Throwable) {
+            if (isTimeoutException(ex)) {
+                buffer.markTimeout()
+            } else {
+                buffer.markSessionError()
+            }
+            failureMeta.putIfAbsent("failureStage", stage)
+            failureMeta.putIfAbsent("failureErrorType", ex.javaClass.name)
+            failureMeta.putIfAbsent("failureErrorMessage", ex.message ?: "")
+        }
+
         val gateway = object : AgentExecutionGateway {
             override fun retrieveContext(query: String, topK: Int): List<RagRetrieveNode.RagChunk> {
                 val retriever = ragRetriever ?: return emptyList()
                 val nodeId = "n${nodeSeq.incrementAndGet()}"
                 val startNs = System.nanoTime()
                 val chunks = ExecutionContextBridge.enterNode(nodeId).use { entered ->
-                    val retrieved = retriever.retrieve(query, topK)
-                    val durationMs = (System.nanoTime() - startNs) / 1_000_000
-                    buffer.recordNode(
-                        RagRetrieveNode(
-                            nodeId,
-                            entered.parentIds(),
-                            retriever.componentName,
-                            query,
-                            topK,
-                            retrieved,
-                            durationMs
+                    try {
+                        val retrieved = retriever.retrieve(query, topK)
+                        val durationMs = (System.nanoTime() - startNs) / 1_000_000
+                        buffer.recordNode(
+                            RagRetrieveNode(
+                                nodeId,
+                                entered.parentIds(),
+                                retriever.componentName,
+                                query,
+                                topK,
+                                retrieved,
+                                durationMs
+                            )
                         )
-                    )
-                    retrieved
+                        retrieved
+                    } catch (ex: Throwable) {
+                        recordFailureSignal("rag", ex)
+                        throw ex
+                    }
                 }
                 ExecutionContextBridge.advanceFrontier(listOf(nodeId))
                 return chunks
@@ -84,25 +107,30 @@ class ExplicitAgentRecorder(
                 val nodeId = "n${nodeSeq.incrementAndGet()}"
                 val startNs = System.nanoTime()
                 val response = ExecutionContextBridge.enterNode(nodeId).use { entered ->
-                    val completed = chatModel.complete(request)
-                    val durationMs = (System.nanoTime() - startNs) / 1_000_000
-                    buffer.recordNode(
-                        LlmTurnNode(
-                            nodeId,
-                            entered.parentIds(),
-                            LlmTurnNode.KIND,
-                            completed.model,
-                            CanonicalJsonHasher.sha256Prefixed(request.systemPrompt),
-                            completed.streamed,
-                            completed.ttftMs,
-                            completed.chunkIntervalsMs,
-                            completed.assistantText,
-                            completed.toolCalls,
-                            completed.tokenUsage,
-                            durationMs
+                    try {
+                        val completed = chatModel.complete(request)
+                        val durationMs = (System.nanoTime() - startNs) / 1_000_000
+                        buffer.recordNode(
+                            LlmTurnNode(
+                                nodeId,
+                                entered.parentIds(),
+                                LlmTurnNode.KIND,
+                                completed.model,
+                                CanonicalJsonHasher.sha256Prefixed(request.systemPrompt),
+                                completed.streamed,
+                                completed.ttftMs,
+                                completed.chunkIntervalsMs,
+                                completed.assistantText,
+                                completed.toolCalls,
+                                completed.tokenUsage,
+                                durationMs
+                            )
                         )
-                    )
-                    completed
+                        completed
+                    } catch (ex: Throwable) {
+                        recordFailureSignal("llm", ex)
+                        throw ex
+                    }
                 }
                 ExecutionContextBridge.advanceFrontier(listOf(nodeId))
                 return response
@@ -165,10 +193,29 @@ class ExplicitAgentRecorder(
                 output = block(gateway)
             } catch (ex: Throwable) {
                 uncaught = ex
+                recordFailureSignal("session", ex)
             }
         }
 
-        val sealed = buffer.decideAndSeal(metadata).orElse(null)
+        val mergedMetadata = LinkedHashMap<String, String>(failureMeta)
+        mergedMetadata.putAll(metadata)
+        val sealed = buffer.decideAndSeal(mergedMetadata).orElse(null)
         return RecordedSessionOutcome(output, uncaught, sealed)
+    }
+
+    private fun isTimeoutException(ex: Throwable): Boolean {
+        val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+        var current: Throwable? = ex
+        while (current != null && visited.add(current)) {
+            if (current is TimeoutException ||
+                current is SocketTimeoutException ||
+                current is HttpTimeoutException ||
+                current.javaClass.simpleName.contains("Timeout", ignoreCase = true)
+            ) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 }

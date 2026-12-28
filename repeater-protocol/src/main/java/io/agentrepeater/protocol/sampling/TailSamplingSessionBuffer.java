@@ -113,6 +113,10 @@ public final class TailSamplingSessionBuffer {
         promoteAbnormalReason(SamplingReason.TIMEOUT);
     }
 
+    public synchronized void markSessionError() {
+        promoteAbnormalReason(SamplingReason.SESSION_ERROR);
+    }
+
     public synchronized void markNegativeFeedback() {
         promoteAbnormalReason(SamplingReason.USER_FEEDBACK_NEGATIVE);
     }
