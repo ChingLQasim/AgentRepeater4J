@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -89,5 +91,62 @@ class BootstrapBridgeTest {
         var outcome = AdviceDispatcher.current().onBeforeCall("TOOL", "OrderTools", "listRecentOrders", new Object[]{"u_1"});
         assertTrue(outcome.shortCircuit());
         assertEquals("MOCKED_ORDER_SNAPSHOT", outcome.virtualizedReturnValue());
+    }
+
+    @Test
+    void sandboxFenceDoesNotLeakToReusedFixedThreadPoolWorkerAfterScopeCloses() throws Exception {
+        var pool = Executors.newFixedThreadPool(1);
+        try {
+            try (var ignored = SandboxFenceBridge.arm("cas_pool_01", Set.of())) {
+                AtomicBoolean armedInside = new AtomicBoolean(false);
+                pool.submit(() -> {
+                    armedInside.set(SandboxFenceBridge.isArmed());
+                    assertThrows(SandboxEscapeException.class, () -> SandboxFenceBridge.checkJdbc("SELECT 1"));
+                }).get();
+                assertTrue(armedInside.get());
+            }
+
+            assertFalse(SandboxFenceBridge.isArmed());
+            pool.submit(() -> {
+                assertFalse(SandboxFenceBridge.isArmed());
+                assertDoesNotThrow(() -> SandboxFenceBridge.checkJdbc("SELECT 1"));
+                assertDoesNotThrow(() -> SandboxFenceBridge.checkHttp("api.example.com", "https://api.example.com/v1"));
+            }).get();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void nestedSandboxFenceRestoresOuterScopeAndDoubleCloseIsIdempotent() throws Exception {
+        var pool = Executors.newFixedThreadPool(1);
+        try {
+            try (var outer = SandboxFenceBridge.arm("cas_outer", Set.of("allowed.outer.svc"))) {
+                var inner = SandboxFenceBridge.arm("cas_inner", Set.of());
+                pool.submit(() -> {
+                    assertTrue(SandboxFenceBridge.isArmed());
+                    assertThrows(SandboxEscapeException.class,
+                            () -> SandboxFenceBridge.checkHttp("allowed.outer.svc", "https://allowed.outer.svc/ok"));
+                }).get();
+
+                inner.close();
+                inner.close();
+
+                assertTrue(SandboxFenceBridge.isArmed());
+                assertDoesNotThrow(() -> SandboxFenceBridge.checkHttp("allowed.outer.svc", "https://allowed.outer.svc/ok"));
+                pool.submit(() -> {
+                    assertTrue(SandboxFenceBridge.isArmed());
+                    assertDoesNotThrow(() -> SandboxFenceBridge.checkHttp("allowed.outer.svc", "https://allowed.outer.svc/ok"));
+                }).get();
+            }
+
+            assertFalse(SandboxFenceBridge.isArmed());
+            pool.submit(() -> {
+                assertFalse(SandboxFenceBridge.isArmed());
+                assertDoesNotThrow(() -> SandboxFenceBridge.checkJdbc("SELECT 1"));
+            }).get();
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

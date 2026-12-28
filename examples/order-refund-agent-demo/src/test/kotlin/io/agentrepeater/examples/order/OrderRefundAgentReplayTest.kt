@@ -312,4 +312,84 @@ class OrderRefundAgentReplayTest {
         assertEquals(1, result.output.toolErrorsObserved.size)
         assertTrue(result.output.finalReply.contains("人工加急工单"))
     }
+
+    @AgentReplayTest(
+        cassette = "cassettes/refund_flow.acassette.json",
+        mode = ReplayMode.HYBRID_SHADOW
+    )
+    fun `replays parallel virtual-thread reordered reads cleanly in HYBRID_SHADOW`(
+        session: ReplaySession
+    ) {
+        val turn = AtomicInteger(0)
+        val candidateModel = ChatModelPort {
+            when (turn.incrementAndGet()) {
+                1 -> ChatCompletionResult(
+                    model = "deepseek-v3.2",
+                    toolCalls = listOf(
+                        LlmTurnNode.ToolCallRequest("cand_tc_1", "checkWarehouseIntercept", mapOf("orderId" to "ORD_991")),
+                        LlmTurnNode.ToolCallRequest("cand_tc_2", "listRecentOrders", mapOf("userId" to "u_4821", "limit" to 5))
+                    ),
+                    tokenUsage = LlmTurnNode.TokenUsage(450, 35)
+                )
+
+                2 -> ChatCompletionResult(
+                    model = "deepseek-v3.2",
+                    toolCalls = listOf(
+                        LlmTurnNode.ToolCallRequest("cand_tc_3", "refundOrder", mapOf("orderId" to "ORD_991", "amountCents" to 29900))
+                    ),
+                    tokenUsage = LlmTurnNode.TokenUsage(470, 30)
+                )
+
+                else -> ChatCompletionResult(
+                    model = "deepseek-v3.2",
+                    assistantText = "订单 ORD_991 已并发核验并完成退款 299.00 元。",
+                    tokenUsage = LlmTurnNode.TokenUsage(490, 30)
+                )
+            }
+        }
+
+        session.withLiveChatModel(candidateModel)
+        val agent = OrderRefundAgent(modelName = "deepseek-v3.2", parallelToolCalls = true)
+
+        val execution = session.execute { gateway ->
+            agent.handleUserRequest(session.entryInput.userPrompt, session.entryInput.sessionId, gateway)
+        }
+
+        assertTrue(execution.report.converged)
+        assertEquals(3, session.executedToolCalls().size)
+    }
+
+    @AgentReplayTest(
+        cassette = "cassettes/refund_flow.acassette.json",
+        mode = ReplayMode.HYBRID_SHADOW
+    )
+    fun `unwraps TrajectoryDivergenceException directly from parallel virtual-thread tool turn`(
+        session: ReplaySession
+    ) {
+        val model = ChatModelPort {
+            ChatCompletionResult(
+                model = "buggy-parallel-model",
+                toolCalls = listOf(
+                    LlmTurnNode.ToolCallRequest("tc_1", "listRecentOrders", mapOf("userId" to "u_4821", "limit" to 5)),
+                    LlmTurnNode.ToolCallRequest("tc_bad", "refundOrder", mapOf("orderId" to "ORD_991", "amountCents" to 99900))
+                ),
+                tokenUsage = LlmTurnNode.TokenUsage(320, 30)
+            )
+        }
+
+        session.withLiveChatModel(model)
+        val agent = OrderRefundAgent(modelName = "buggy-parallel-model", parallelToolCalls = true)
+
+        val divergence = assertThrows(TrajectoryDivergenceException::class.java) {
+            session.execute { gateway ->
+                agent.handleUserRequest(session.entryInput.userPrompt, session.entryInput.sessionId, gateway)
+            }
+        }
+
+        assertEquals(DivergenceKind.MUTATING_ARGS_DRIFT, divergence.kind)
+        val report = session.lastDivergenceReport()
+        assertNotNull(report)
+        assertFalse(report!!.converged)
+        assertEquals(DivergenceKind.MUTATING_ARGS_DRIFT, report.divergenceKind)
+    }
 }

@@ -7,6 +7,7 @@ import io.agentrepeater.engine.ChatCompletionRequest
 import io.agentrepeater.engine.ChatMessage
 import io.agentrepeater.engine.MessageRole
 import io.agentrepeater.engine.ToolDefinition
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -134,7 +135,13 @@ class OrderRefundAgent(
                             }
                         )
                     }
-                    futures.map { it.get() }
+                    futures.map { future ->
+                        try {
+                            future.get()
+                        } catch (ex: ExecutionException) {
+                            throw ex.cause ?: ex
+                        }
+                    }
                 }
             } else {
                 completion.toolCalls.map { tc ->

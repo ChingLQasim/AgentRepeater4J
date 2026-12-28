@@ -10,33 +10,29 @@
 - **GitHub Repository**: [https://github.com/ChingLQasim/AgentRepeater4J](https://github.com/ChingLQasim/AgentRepeater4J) (`main` branch)
 - **License**: `MIT + No Capture License (MITNC-1.1)`（见根目录 [LICENSE](../LICENSE)，源自 `ChingLQasim/drycommit`）
 
-### 5 条不可妥协的架构不变量（Invariants）
+### 4 条不可妥协的架构不变量（Invariants）
 
 1. **Bootstrap 零依赖不变量**：`:repeater-bootstrap` 必须永远保持 **0 第三方运行时依赖**（仅使用 JDK 标准库），确保可以安全注入 `BootstrapClassLoader` 而不污染宿主应用的 ClassPath。
 2. **语义 SPI 虚拟化而非裸 HTTP Body 哈希**：录制与回放边界位于 AI 框架语义层（`ChatModel`、`StreamingChatModel`、`ToolExecutor` / `ToolCallback`、`VectorStore` / `ContentRetriever`），严禁退化为脆弱的 HTTP 请求体精确匹配；`HYBRID_SHADOW` 模式必须支持“真跑新模型 / 新 System Prompt + 冻结外部 RAG & `@Tool` 世界状态”。
 3. **回放期沙箱围栏默认武装**：所有回放会话（`OFFLINE_STRICT` / `HYBRID_SHADOW` / `CHAOS_INJECT`）必须通过 `SandboxFenceBridge.arm(...)` 武装线程围栏（`try-with-resources` / `.use` 严格成对关闭），阻断未虚拟化的 JDBC SQL 与非白名单外网 HTTP 副作用逃逸。
-4. **落盘前强制脱敏与尾部异常采样**：任何持久化写入 `.acassette.json` 的轨迹必须经过 `PiiRedactor` 脱敏（凭证、API Key、Bearer Token、手机号、邮箱、敏感字段名），生产流量默认采用 `TailSamplingSessionBuffer`（常规流量低采样率丢弃，工具异常 / 连续 Tool Call 死循环 / 超时 / 负面反馈 `100%` 保留）。
-5. **外部工作区隔离边界**：`/home/liang/standard` 属于无关的 `OfferPilot` 项目，开发 `AgentRepeater4J` 时**严禁修改**其中任何文件；本机仅以只读方式复用其便携 JDK 21：`/home/liang/standard/.runtime/jdk21`。
+4. **落盘前强制脱敏与尾部异常采样**：任何持久化写入 `.acassette.json` 的轨迹必须经过 `PiiRedactor` 脱敏（凭证、API Key、Bearer Token、手机号、身份证号、银行卡号、邮箱、敏感字段名），生产流量默认采用 `TailSamplingSessionBuffer`（常规流量低采样率丢弃，工具异常 / 连续 Tool Call 死循环 / 超时 / 会话异常 / 负面反馈 `100%` 保留）。
 
 ---
 
-## 2. Local Environment & Build Playbook
+## 2. Build & Test Playbook
 
-- **JDK 21 路径**：本机全局 `PATH` 未安装 `java` / `mvn` / `gradle`，直接使用便携版：
-  `/home/liang/standard/.runtime/jdk21`
+- **JDK 要求**：需要 **JDK 21+**（推荐 Temurin 21）。
 - **标准构建与全量测试命令**：
   ```bash
-  JAVA_HOME=/home/liang/standard/.runtime/jdk21 ./gradlew check --no-daemon
+  ./gradlew check --no-daemon
   ```
 - **Gradle 插件仓库顺序说明**：[settings.gradle.kts](../settings.gradle.kts) 已将 `mavenCentral()` 置于 `gradlePluginPortal()` 之前，用于规避 `plugins-artifacts.gradle.org` 偶尔出现的 TLS 握手中断问题，请勿回退该顺序。
-- **Git 提交身份配置**：仓库本地已配置为：
-  `LiangQin <38273470+ChingLQasim@users.noreply.github.com>`
 
 ---
 
 ## 3. Phase 1 Completed Inventory
 
-> 当前状态：**已落地并通过全量验收**（`main` 分支首提交 `adc832d`，11/11 JUnit 5 测试全绿，0 编译警告）。
+> 当前状态：**已落地并通过 CI 校验**（单元测试覆盖 `:repeater-bootstrap`、`:repeater-protocol`、`:repeater-engine`、`:repeater-junit5` 与 `:examples:order-refund-agent-demo`）。
 
 | Gradle 模块 | 语言 | 核心类 / 资产 | 职责 |
 | :--- | :--- | :--- | :--- |
@@ -125,5 +121,5 @@
 ## 6. Known Pitfalls & Lessons Learned
 
 1. **`ExecutionContextBridge.advanceFrontier(...)` 调用时机**：必须在 `ExecutionContextBridge.enterNode(nodeId).use { ... }` **退出之后**调用。如果在 `.use` 内部调用，代码块结束时 `EnteredNode.close()` 会恢复进入前的 `ThreadLocal` 快照，导致刚刚推进的因果前沿被静默回滚。
-2. **`SandboxFenceBridge` 线程继承与清理**：底层采用 `InheritableThreadLocal` 以自动覆盖平台子线程与 JDK 21 Virtual Threads；任何 `arm(...)` 调用必须包裹在 `try-with-resources` / Kotlin `.use { ... }` 中，避免测试间围栏泄漏导致后续用例误报 `SandboxEscapeException`。
-3. **`ChaosReplayDsl` 下的写屏障自动放宽**：当 `ReplaySession` 存在注入的 `chaosRules` 时，引擎会自动将 `enforceAllRecordedWritesCompleted` 设为 `false`，确保 Agent 在上游工具超时时能够安全中止/降级转人工而不会误触发 `MISSING_EXPECTED_WRITE`。
+2. **`SandboxFenceBridge` 线程继承与池化清理**：底层采用 `InheritableThreadLocal` + `FenceState.active` 失活标志（含 `parent` 链与幂等 `close()`），自动覆盖平台子线程与 JDK 21 Virtual Threads；即使在围栏武装期间创建的共享线程池工作线程被复用，`resolveActiveFence()` 也会识别已关闭作用域并清理残留 `ThreadLocal`。仍须将 `arm(...)` 包裹在 `try-with-resources` / Kotlin `.use { ... }` 中以确保及时关闭。
+3. **`ChaosReplayDsl` 下的作用域规则与写屏障放宽**：`runWithChaos { ... }` 通过 `session.execute(scopedRules, runner)` 仅在当次执行内启用注入规则并放宽 `enforceAllRecordedWritesCompleted = false`，不会污染同一 `ReplaySession` 的后续常规回放；若调用方主动通过 `session.addChaosRule(...)` 添加持久化规则，可用 `session.clearChaosRules()` 显式清理。

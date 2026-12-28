@@ -1,0 +1,63 @@
+{
+  "schemaVersion": "1.0",
+  "cassetteId": "cas_junit5_minimal",
+  "recordedAt": "2026-12-27T08:00:00Z",
+  "framework": "test-framework",
+  "samplingReason": "FORCED",
+  "entryInput": {
+    "userPrompt": "check and commit",
+    "sessionId": "sess_junit5",
+    "attributes": {}
+  },
+  "nodes": [
+    {
+      "nodeId": "n1",
+      "parentIds": [],
+      "kind": "LLM_TURN",
+      "model": "gpt-4o",
+      "systemPromptHash": "sha256:sys",
+      "streamed": false,
+      "ttftMs": null,
+      "chunkIntervalsMs": [],
+      "assistantText": null,
+      "toolCallsRequested": [
+        {
+          "callId": "tc_1",
+          "toolName": "checkStatus",
+          "args": { "id": "A1" }
+        }
+      ],
+      "tokenUsage": { "input": 100, "output": 20 },
+      "durationMs": 10
+    },
+    {
+      "nodeId": "n2",
+      "parentIds": ["n1"],
+      "kind": "TOOL_EXEC",
+      "callId": "tc_1",
+      "toolName": "checkStatus",
+      "mutating": false,
+      "args": { "id": "A1" },
+      "canonicalArgsHash": "sha256:auto",
+      "result": { "ok": true },
+      "errorType": null,
+      "errorMessage": null,
+      "durationMs": 5
+    },
+    {
+      "nodeId": "n3",
+      "parentIds": ["n1"],
+      "kind": "TOOL_EXEC",
+      "callId": "tc_2",
+      "toolName": "commitOrder",
+      "mutating": true,
+      "args": { "id": "A1" },
+      "canonicalArgsHash": "sha256:auto",
+      "result": { "committed": true },
+      "errorType": null,
+      "errorMessage": null,
+      "durationMs": 8
+    }
+  ],
+  "metadata": {}
+}

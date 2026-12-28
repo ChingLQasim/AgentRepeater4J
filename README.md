@@ -1,6 +1,6 @@
 # AgentRepeater4J
 
-> **Zero-intrusion JVM bytecode traffic recorder, world-state virtualized replay engine & trajectory DAG diff tester for enterprise AI Agents (`Spring AI` / `LangChain4j` / `JetBrains Koog`).**
+> **World-state virtualized replay engine & trajectory DAG diff tester for enterprise AI Agents (`Spring AI` / `LangChain4j` / `JetBrains Koog`) — explicit SPI recorder in Phase 1, zero-intrusion `-javaagent` ByteBuddy instrumentation in Phase 2.**
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-blue.svg)](./LICENSE)
 [![Java 21+](https://img.shields.io/badge/Java-21%2B-orange.svg)](https://openjdk.org/projects/jdk/21/)
@@ -14,8 +14,8 @@
 | :--- | :--- | :--- |
 | **Fragile Request Body Hashing** | Editing a single word in a System Prompt or switching models changes the outbound HTTP payload, immediately failing with `404 No Stub Matched`. | **Semantic SPI Virtualization (`HYBRID_SHADOW`)**: Executes the **live candidate LLM / Prompt** while freezing external **RAG chunks & `@Tool` snapshots** from `.acassette.json`. |
 | **Reordered / Parallel Tool Calls & JSON Drift** | A newer model calls `Tool B` before `Tool A` (or concurrently on Virtual Threads), or emits `limit: 5.0` with a new `requestId`. | **3-Tier Semantic Tool Matcher**: AST key-sorting & numeric normalization (L1), order-independent read state bag + strict causal write barrier (L2), and field-level Divergence Trap (L3). |
-| **Uncontrolled Local `@Tool` Side-Effect Escape** | JVM `@Tool` methods often call local Spring `@Service` / JDBC repositories directly without crossing an external HTTP proxy. | **Bootstrap Sandbox Fence (`SandboxFenceBridge`)**: Blocks any unvirtualized JDBC SQL or non-whitelisted outbound HTTP escape during CI replay with `SandboxEscapeException`. |
-| **Production Recording Overhead** | Recording 100% of multi-turn streaming sessions wastes disk I/O and risks leaking customer PII / API keys. | **Tail-Based Error Sampling + PII Redactor**: Keeps a bounded in-memory ring buffer per session (`1%` normal sample rate, **100% auto-flush** on tool errors, runaway tool-call loops, or timeouts) with automatic PII/token scrubbing. |
+| **Uncontrolled Local `@Tool` Side-Effect Escape** | JVM `@Tool` methods often call local Spring `@Service` / JDBC repositories directly without crossing an external HTTP proxy. | **Bootstrap Sandbox Fence (`SandboxFenceBridge`)**: Blocks unvirtualized JDBC SQL or non-whitelisted outbound HTTP escapes during CI replay with `SandboxEscapeException` (explicit repository guards in Phase 1; automatic ByteBuddy hooks in Phase 2). |
+| **Production Recording Overhead** | Recording 100% of multi-turn streaming sessions wastes disk I/O and risks leaking customer PII / API keys. | **Tail-Based Error Sampling + PII Redactor**: Bounded in-memory ring buffer per session (`1%` normal sample rate, **100% auto-flush** on tool errors, runaway tool-call loops, timeouts, or session errors) with best-effort PII/token scrubbing (not a substitute for manual review). |
 
 ---
 
